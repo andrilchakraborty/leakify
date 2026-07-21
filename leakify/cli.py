@@ -7,8 +7,10 @@ import argparse
 import asyncio
 import os
 import re
+import sys
 import uuid
 import base64
+import shutil
 
 import aiohttp
 from bs4 import BeautifulSoup
@@ -45,6 +47,12 @@ def update_table(model: str, mode: str, status: str):
         numalign="right"
     )
     print(f"{Fore.CYAN}{table}{Style.RESET_ALL}")
+
+
+def ensure_ffmpeg():
+    if shutil.which('ffmpeg') is None:
+        print(f"{Fore.RED}Error: 'ffmpeg' not found in PATH. Please install ffmpeg and ensure it's on your PATH.{Style.RESET_ALL}")
+        sys.exit(1)
 
 
 async def fetch_photo_urls(model: str):
@@ -136,7 +144,12 @@ async def download_worker(model: str, url: str, idx: int, total: int,
     if headers:
         for h in headers:
             cmd.extend(["-headers", h])
-    cmd.extend(["-i", url, "-c", "copy", f"{model}/{folder}/{fname}"])
+    cmd.extend(["-i", url])
+
+    if ext == 'jpg':
+        cmd.extend(["-frames:v", "1", f"{model}/{folder}/{fname}"])
+    else:
+        cmd.extend(["-c", "copy", f"{model}/{folder}/{fname}"])
 
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=PIPE, stderr=PIPE)
     await proc.communicate()
@@ -208,8 +221,15 @@ async def main():
     update_table(model, mode, "Complete ✅")
     print()
     print(f"Successfully downloaded {photo_count} photos and {video_count} videos.")
-    input("Press any key to continue...")
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        input("Press Enter to continue...")
+
+
+def cli():
+    """Sync entry point for leakify console_script."""
+    ensure_ffmpeg()
+    asyncio.run(main())
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    cli()
