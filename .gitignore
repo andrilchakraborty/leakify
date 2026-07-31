@@ -1,0 +1,8 @@
+# Python virtual environment
+.venv/
+
+# Editable install metadata
+leakify.egg-info/
+
+# Python cache
+__pycache__/

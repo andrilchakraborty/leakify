@@ -11,6 +11,7 @@ import sys
 import uuid
 import base64
 import shutil
+from typing import Optional
 
 import aiohttp
 from bs4 import BeautifulSoup
@@ -54,6 +55,19 @@ def update_table(model: str, mode: str, status: str):
         numalign="right"
     )
     print(f"{Fore.CYAN}{table}{Style.RESET_ALL}")
+
+
+def get_extension_from_url(url: str, default: str = 'jpg') -> str:
+    """Infer a safe extension from a media URL."""
+    path = url.split('?', 1)[0]
+    ext = os.path.splitext(path)[1].lower().lstrip('.')
+    if ext == 'jpeg':
+        ext = 'jpg'
+    if ext == 'webp':
+        return 'jpg'
+    if ext in {'jpg', 'png', 'gif', 'mp4', 'm4v', 'ts', 'm3u8'}:
+        return ext
+    return default
 
 
 async def fetch_photo_urls(model: str):
@@ -116,7 +130,7 @@ async def fetch_video_urls(model: str, batch: int):
     sem = asyncio.Semaphore(batch)
 
     async def scrape_detail(url):
-        async with sem, aiohttp.ClientSession(headers=HEADERS) as session:
+        async with sem:
             resp = await session.get(url)
             if resp.status != 200:
                 return None
@@ -127,14 +141,17 @@ async def fetch_video_urls(model: str, batch: int):
 
     tasks = [scrape_detail(u) for u in page_urls]
     for coro in asyncio.as_completed(tasks):
-        if src := await coro:
+        src = await coro
+        if src:
             hls_urls.append(src)
 
     return list(dict.fromkeys(hls_urls))
 
 
-async def download_worker(model: str, url: str, idx: int, total: int, folder: str, ext: str, headers=None):
+async def download_worker(model: str, url: str, idx: int, total: int, folder: str, ext: Optional[str], headers=None):
     """Run ffmpeg to download one media file, with unique naming."""
+    inferred_ext = get_extension_from_url(url, 'jpg')
+    ext = ext or inferred_ext
     unique = uuid.uuid4().hex
     fname = f"leakify_{model}_{unique}.{ext}"
     update_table(model, folder, f"Downloading {idx}/{total}: {fname}")
@@ -142,7 +159,14 @@ async def download_worker(model: str, url: str, idx: int, total: int, folder: st
     if headers:
         for h in headers:
             cmd.extend(["-headers", h])
-    cmd.extend(["-i", url, "-c", "copy", f"{model}/{folder}/{fname}"])
+    cmd.extend(["-i", url])
+
+    if inferred_ext == 'webp':
+        cmd.extend(["-frames:v", "1", f"{model}/{folder}/{fname}"])
+    elif ext == 'jpg' and url.lower().endswith('.webp'):
+        cmd.extend(["-frames:v", "1", f"{model}/{folder}/{fname}"])
+    else:
+        cmd.extend(["-c", "copy", f"{model}/{folder}/{fname}"])
 
     try:
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=PIPE, stderr=PIPE)
@@ -152,7 +176,7 @@ async def download_worker(model: str, url: str, idx: int, total: int, folder: st
         sys.exit(1)
 
 
-async def download_bulk(model: str, urls: list, folder: str, ext: str, batch: int, extra_headers=None):
+async def download_bulk(model: str, urls: list, folder: str, ext: Optional[str], batch: int, extra_headers=None):
     """Download a list of URLs in parallel (limited by batch size)."""
     os.makedirs(f"./{model}/{folder}", exist_ok=True)
     sem = asyncio.Semaphore(batch)
@@ -196,7 +220,7 @@ async def main():
         photo_count = len(photos)
         update_table(model, "photos", f"Found {photo_count} photos")
         if photos:
-            await download_bulk(model, photos, 'photos', 'jpg', args.batch)
+            await download_bulk(model, photos, 'photos', None, args.batch)
         else:
             update_table(model, "photos", "⚠️ No photos found")
 
@@ -216,7 +240,8 @@ async def main():
     update_table(model, mode, "Complete ✅")
     print()
     print(f"Successfully downloaded {photo_count} photos and {video_count} videos.")
-    input("Press any key to continue...")
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        input("Press Enter to continue...")
 
 
 def cli():
